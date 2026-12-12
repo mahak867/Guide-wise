@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DemoGuide } from "@/components/DemoGuide";
 import { ImageInspector } from "@/components/ImageInspector";
 import { ImagePicker } from "@/components/ImagePicker";
@@ -10,147 +10,20 @@ import { MakeRule } from "@/components/MakeRule";
 import { Badge, Button, Card, Notice, STATUS, inputCls } from "@/components/ui";
 import type { ImageInput } from "@/lib/image";
 import { api, fmtDate, useApp } from "@/lib/client";
-import { wordDiff } from "@/lib/diff";
-import { BRAND_SIGNERS, EXCEPTION, approversOf, canGrantException, complianceSignOff, exceptionLapsed, exceptionsOf, parseException } from "@/lib/approval";
+import { BRAND_SIGNERS, EXCEPTION, canGrantException, complianceSignOff, parseException } from "@/lib/approval";
 import { REVIEWER_ROLES, floatAt, liveChange, mayPoll, selectionForRule, snapOf } from "@/lib/live";
-import type { InspectorImage } from "@/lib/regions";
-import { canAcceptFix, moveCursor, precedentLine, reviewKey, whyNoAccept, type Precedent } from "@/lib/review-extras";
+import { canAcceptFix, moveCursor, precedentLine, reviewKey, whyNoAccept } from "@/lib/review-extras";
 import { sourcePassage } from "@/lib/source-passage";
-import { ROLES, type Finding, type ReviewStats, type Role } from "@/lib/types";
+import { ROLES, type Finding, type Role } from "@/lib/types";
 
-interface Draft {
-  id: string; title: string; content_type: string; text: string; intent: { goal: string; audience: string; cta: string; confidential?: boolean; locked?: string[]; demo?: string };
-  images: ({ name: string; alt: string; dataUrl: string; colours: { hex: string; share: number }[]; ocr: string; ocr_ok?: boolean; logo?: import("@/lib/logo").LogoMatch | null; vision?: { text: string; people: { description: string; kind: string }[] } | null } & InspectorImage)[];
-  assets?: { name: string; text: string }[];
-  impact?: { reason: string; at: string } | null;
-  status: string; risk_tier: string | null; risk_reasons: string[]; version: number; kit_version: number; author: string; mode: string; stats: Partial<ReviewStats>;
-}
-interface Ev { id: number; actor: string; role: string; action: string; detail: Record<string, unknown>; at: string }
-interface Receipt { id: string; text_hash: string; approved_text: string; kit_version: number; approver: string; approver_role: string; at: string; findings_summary: Record<string, unknown> }
-/** A stored finding also carries when it was raised and on which version of the draft. */
-type StoredFinding = Finding & { created_at?: string; draft_version?: number };
-interface Data { draft: Draft; findings: StoredFinding[]; events: Ev[]; versions: { version: number; text: string; note: string; at: string }[]; receipt: Receipt | null; precedents?: Record<string, Precedent> }
-
-const SEV_ORDER = { critical: 0, major: 1, minor: 2 } as const;
-/** Open findings in the order the list shows them: most severe first, then by where they are. */
-const sortOpen = (findings: StoredFinding[]) => findings.filter((f) => f.state === "open").sort((x, y) => SEV_ORDER[x.severity] - SEV_ORDER[y.severity] || (x.location ?? "").localeCompare(y.location ?? ""));
-/** Which finding is expanded: the one picked, or the first when none is ("" means all are collapsed). */
-const expandedOf = (open: Finding[], active: string | null) => (active === "" ? null : open.some((x) => x.id === active) ? active : open[0]?.id ?? null);
-const UNDO_MS = 10_000;
-const SHORTCUTS: [string, string][] = [["J or ↓", "Next finding"], ["K or ↑", "Previous finding"], ["Enter or Space", "Expand or collapse the finding"], ["A", "Accept the finding's fix"], ["D", "Dismiss the finding (choose a reason)"], ["U", "Undo the fix just accepted"], ["?", "Show or hide these shortcuts"], ["Esc", "Close this help or the undo notice"]];
-
-const REASONS = ["The rule is unclear", "The rule does not apply to this content", "The flag is wrong", EXCEPTION];
-const todayIso = () => new Date().toISOString().slice(0, 10);
-
-/** "Approved exception until 31 Dec 2026", "Approved exception, no end date", or that it lapsed. */
-function ExceptionNote({ reason, by, open }: { reason?: string | null; by?: string | null; open?: boolean }) {
-  const ex = parseException(reason);
-  if (!ex) return null;
-  const lapsed = exceptionLapsed(reason, todayIso());
-  return (
-    <span className={`inline-flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${lapsed ? "border-crit/40 bg-crit-soft" : "border-brand/30 bg-brand-soft"}`}>
-      <b>{open || lapsed ? "Exception lapsed" : "Approved exception"}</b>
-      <span>{ex.until ? `${lapsed ? "ended" : "valid until"} ${ex.until}` : "no end date"}{by && !open ? ` · granted by ${by}` : ""}</span>
-      {open && <span>The finding is open again: resolve it before approval.</span>}
-    </span>
-  );
-}
-/** Which kind of check raised a finding, in a word and in one sentence. */
-function checkOf(f: Finding, category?: string): { label: string; short: string; how: string } {
-  if (category === "visual-people") return { label: "AI vision", short: "AI vision", how: "An AI vision model looked at the creative and described the people shown; publishing a person needs a consent record." };
-  if (category === "consistency") return { label: "Consistency check", short: "Consistency", how: "Code compared the prices, figures, dates and promo codes in the caption, each image and each document, and found two that disagree." };
-  if (f.origin === "ai") return { label: "AI check", short: "AI", how: "A language model judged the words against the rule's guidance, twice; the verifier confirmed the quote is really there and the rule exists." };
-  if (f.check_type === "visual") return { label: "Image check", short: "Image", how: "Code measured the image in the browser (colours, contrast, logo, alt text) or ran the text rules on the words read from it." };
-  if (f.check_type === "claims") return { label: "Code check: claims", short: "Code", how: "Code compared the figure or claim with the Facts Register: its value, its dates and the disclosure it needs." };
-  return { label: "Code check", short: "Code", how: "A fixed rule in code (a word list, a pattern or a limit) matched these exact words. The same text always gives the same result." };
-}
-
-/** "Text", "Image 1 (sample-creative.png)", "Landing page (document 2)". */
-function whereOf(location: string | undefined, d: Draft): string {
-  if (location?.startsWith("image:")) { const n = Number(location.slice(6)); const img = d.images?.[n - 1]; return `Image ${n}${img ? ` (${img.name})` : ""}`; }
-  if (location?.startsWith("asset:")) { const n = Number(location.slice(6)); const a = d.assets?.[n - 1]; return a ? `${a.name[0].toUpperCase()}${a.name.slice(1)} (document ${n})` : `Document ${n}`; }
-  return "Draft text";
-}
-
-/** The risk reasons in plain words, with rule titles in place of bare IDs. */
-function plainReasons(reasons: string[], title: (id: string) => string, liveCritical: number): string[] {
-  return reasons.map((r) => {
-    const m = /^Outcome, claim or regulated content was flagged \(([^)]+)\)/.exec(r);
-    if (m) {
-      const ids = m[1].split(/,\s*/);
-      return `A rule about outcomes, claims or regulated content was flagged: ${ids.map((id) => `${title(id)} (${id})`).join("; ")}. This counts even after a fix is accepted, so the compliance reviewer sees what was claimed.`;
-    }
-    const c = /^(\d+) critical findings? still unresolved/.exec(r);
-    // The stored reason is from the last review run or submission; the count of open critical findings is live.
-    if (c) return liveCritical > 0
-      ? `${liveCritical} critical finding${liveCritical === 1 ? " is" : "s are"} still open.`
-      : `${c[1]} critical finding${c[1] === "1" ? " was" : "s were"} open when the risk was set; ${c[1] === "1" ? "it has" : "all have"} since been fixed or dismissed.`;
-    return r.endsWith(".") ? r : `${r}.`;
-  });
-}
-
-function Highlighted({ text, findings, active, onPick }: { text: string; findings: Finding[]; active: string | null; onPick: (id: string) => void }) {
-  const parts = useMemo(() => {
-    const spans = findings
-      .map((f) => ({ f, start: text.indexOf(f.quote) }))
-      .filter((s) => s.start >= 0)
-      .map((s) => ({ ...s, end: s.start + s.f.quote.length }))
-      .sort((a, b) => a.start - b.start || b.end - a.end);
-    const out: ReactNode[] = [];
-    let pos = 0;
-    for (const s of spans) {
-      if (s.start < pos) continue; // overlapping finding: shown in the list, not double-marked
-      if (s.start > pos) out.push(text.slice(pos, s.start));
-      out.push(
-        <mark key={s.f.id} tabIndex={0} role="button" aria-label={`${s.f.severity} finding: ${s.f.quote}`}
-          className={`hl hl-${s.f.severity} ${active === s.f.id ? "hl-active" : ""}`}
-          onClick={() => onPick(s.f.id!)} onKeyDown={(e) => e.key === "Enter" && onPick(s.f.id!)}>
-          {text.slice(s.start, s.end)}
-        </mark>,
-      );
-      pos = s.end;
-    }
-    if (pos < text.length) out.push(text.slice(pos));
-    return out;
-  }, [text, findings, active, onPick]);
-  return <p className="proof whitespace-pre-wrap">{parts}</p>;
-}
-
-function describe(e: Ev): string {
-  const d = e.detail as Record<string, string | number | string[]>;
-  switch (e.action) {
-    case "review_run": return `ran the review on version ${d.version} (${d.mode === "ai" ? "code and AI checks" : "code checks"})`;
-    case "fix_accepted": return `accepted the fix for ${d.rule}: "${d.from}" became "${d.to}"`;
-    case "fix_undone": {
-      const fx = (e.detail.fixes as { rule: string; from: string; to: string }[] | undefined) ?? [];
-      return `undid ${fx.length === 1 ? `the fix for ${fx[0].rule}: "${fx[0].from}" is back` : `${fx.length} fixes accepted in one step`} (version ${d.version} restores the text of version ${d.restored_version})`;
-    }
-    case "finding_dismissed": return `dismissed ${d.rule} ("${d.quote}"). Reason: ${d.reason}`;
-    case "finding_reopened": return `reopened ${d.rule}`;
-    case "text_edited": return `edited the text (version ${d.version})`;
-    case "submitted": return `submitted version ${d.version}. Routed to ${d.routed_to === "compliance_review" ? "the compliance reviewer" : "the brand reviewer"} (${d.risk} risk)`;
-    case "approved": {
-      const by = e.detail.approvers as { name: string; role: string }[] | undefined;
-      return `approved version ${d.version} against Brand Kit v${d.kit_version}${by && by.length > 1 ? ` (brand sign-off, after ${by[0].name}'s compliance sign-off)` : ""}`;
-    }
-    case "approved_partial": return `approved version ${d.version} for compliance against Brand Kit v${d.kit_version}. Waiting for brand sign-off`;
-    case "exception_lapsed": return `found that the approved exception for ${d.rule} ("${d.quote}") ended on ${d.until}, so the finding is open again`;
-    case "approval_blocked_exception_lapsed": return `could not approve: an approved exception had lapsed (${(d.rules as string[]).join(", ")})`;
-    case "approval_blocked_kit_changed": return `could not approve: the Brand Kit changed and the re-check found ${(d.new_findings as string[]).join(", ")}`;
-    case "changes_requested": return `requested changes: ${d.comment}`;
-    case "comment": return `commented: ${d.comment}`;
-    case "images_updated": return `updated the images (version ${d.version}) and re-ran the checks`;
-    case "assets_updated": return "updated the campaign documents and re-ran the checks";
-    case "reapproval_needed": return `sent it back for re-approval after a Brand Kit change: ${d.change}${d.findings ? ` (${d.findings} new finding${d.findings === 1 ? "" : "s"})` : ""}`;
-    case "share_created": return "created a read-only share link for the approval record";
-    case "share_revoked": return "revoked a read-only share link";
-    case "assets_saved": return "updated the campaign documents";
-    case "invite_created": return "made a join link so a teammate can work on this workspace (valid 7 days)";
-    case "invite_revoked": return "revoked a join link";
-    case "invite_accepted": return `joined the workspace through a join link${d.invited_by ? ` from ${d.invited_by}` : ""}`;
-    default: return e.action.replace(/_/g, " ");
-  }
-}
+import type { Data } from "@/components/review/types";
+import { REASONS, UNDO_MS, checkOf, describe, expandedOf, plainReasons, sortOpen, todayIso, whereOf } from "@/components/review/helpers";
+import { ExceptionNote } from "@/components/review/ExceptionNote";
+import { Highlighted } from "@/components/review/Highlighted";
+import { ReceiptCard } from "@/components/review/ReceiptCard";
+import { ReviewProvenance } from "@/components/review/ReviewProvenance";
+import { ShortcutsDialog } from "@/components/review/ShortcutsDialog";
+import { VersionHistory } from "@/components/review/VersionHistory";
 
 export default function ReviewPage() {
   const { id } = useParams<{ id: string }>();
@@ -169,7 +42,7 @@ export default function ReviewPage() {
   const [imgEdit, setImgEdit] = useState<ImageInput[] | null>(null);
   const [fixEdit, setFixEdit] = useState<{ id: string; text: string } | null>(null);
   // Undo after accepting a fix: offered for UNDO_MS, held while the pointer or focus is on the notice.
-  const [undo, setUndo] = useState<{ key: number; text: string; body: Record<string, unknown>; findingId?: string; many?: boolean } | null>(null);
+  const [undo, setUndo] = useState<{ key: number; text: string; before?: string; after?: string; body: Record<string, unknown>; findingId?: string; many?: boolean } | null>(null);
   const [undoHeld, setUndoHeld] = useState(false);
   // Keyboard review: the finding J/K last moved to, and what is announced to screen readers.
   const [cursor, setCursor] = useState<string | null>(null);
@@ -224,6 +97,11 @@ export default function ReviewPage() {
     setActive(f.id!);
     if (f.location?.startsWith("image:")) document.getElementById(`img-${f.location.slice(6)}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
     if (f.location?.startsWith("asset:")) document.getElementById(`doc-${f.location.slice(6)}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (!f.location?.startsWith("image:") && !f.location?.startsWith("asset:")) {
+      // Bring the quoted words into view; the mark plays a one-time ring (see globals.css) when it becomes active.
+      const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      requestAnimationFrame(() => document.querySelector(`mark[data-mark="${f.id}"]`)?.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "center" }));
+    }
   };
   const titleOf = (f: Finding) => state?.rules.find((r) => r.id === f.rule_id)?.title ?? f.rule_id;
   /** Put keyboard focus on a finding's row button once React has rendered it. */
@@ -242,7 +120,7 @@ export default function ReviewPage() {
   async function acceptFix(f: Finding, edited?: string): Promise<boolean> {
     const r = await act("…", { action: "accept", finding_id: f.id, ...(edited !== undefined ? { fix: edited } : {}) }, edited !== undefined ? "Edited fix applied. The checks ran again on the new text." : undefined);
     if (!r) return false;
-    setUndo({ key: ++undoSeq.current, text: `Fix accepted for ${titleOf(f)}${r.version ? `, saved as version ${r.version}` : ""}.`, body: { action: "undo_accept", finding_id: f.id }, findingId: f.id });
+    setUndo({ key: ++undoSeq.current, text: `Fix accepted for ${titleOf(f)}${r.version ? `, saved as version ${r.version}` : ""}.`, before: f.quote, after: edited ?? f.fix ?? undefined, body: { action: "undo_accept", finding_id: f.id }, findingId: f.id });
     return true;
   }
   async function undoFix() {
@@ -887,36 +765,7 @@ export default function ReviewPage() {
             </Card>
           )}
 
-          {receipt && (
-            <Card className="scroll-mt-20 border-brand/40 p-4">
-              <div id="receipt" className="flex flex-wrap items-center justify-between gap-2">
-                <h2>Approval receipt</h2>
-                <div className="flex gap-2"><Button onClick={() => {
-                  const blob = new Blob([JSON.stringify({ product: "Guidewise", draft: draft.title, ...receipt }, null, 2)], { type: "application/json" });
-                  const a = document.createElement("a");
-                  a.href = URL.createObjectURL(blob);
-                  a.download = `guidewise-receipt-${receipt.id.slice(0, 8)}.json`;
-                  a.click();
-                }}>Download JSON</Button>
-                <Link href={`/review/${draft.id}/record`} className="rounded-[5px] border border-ink bg-ink px-3 py-1.5 text-[13px] font-medium text-paper">Approval record (PDF)</Link></div>
-              </div>
-              <dl className="mt-2 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
-                <div><dt className="text-xs text-muted">Approved by</dt><dd>{approversOf(receipt).map((x, i) => (
-                  <span key={i} className="block">{x.name} ({ROLES[x.role as Role]?.title ?? x.role}) · {fmtDate(x.at)}</span>
-                ))}</dd></div>
-                <div><dt className="text-xs text-muted">Checked against</dt><dd>Brand Kit v{receipt.kit_version} · draft v{String(receipt.findings_summary.draft_version)}</dd></div>
-                <div><dt className="text-xs text-muted">Findings</dt><dd>{String(receipt.findings_summary.total)} raised · {String(receipt.findings_summary.fixed)} fixed · {String(receipt.findings_summary.dismissed)} dismissed with a reason</dd></div>
-                <div><dt className="text-xs text-muted">Rules involved</dt><dd>{(receipt.findings_summary.rules as string[]).join(", ") || "None"}</dd></div>
-                {exceptionsOf(receipt).length > 0 && (
-                  <div className="sm:col-span-2"><dt className="text-xs text-muted">Approved exceptions</dt><dd>{exceptionsOf(receipt).map((x, i) => (
-                    <span key={i} className="block">{x.rule} (&ldquo;{x.quote}&rdquo;) · {x.until ? `valid until ${x.until}${x.until < todayIso() ? " (lapsed)" : ""}` : "no end date"}{x.by ? ` · granted by ${x.by}` : ""}</span>
-                  ))}</dd></div>
-                )}
-                <div className="sm:col-span-2"><dt className="text-xs text-muted">Fingerprint of the approved text (SHA-256)</dt><dd className="break-all font-mono text-xs">{receipt.text_hash}</dd></div>
-              </dl>
-              <p className="mt-2 text-xs text-muted">If the published text differs by one character, its fingerprint will not match this one.</p>
-            </Card>
-          )}
+          {receipt && <ReceiptCard draftId={draft.id} title={draft.title} receipt={receipt} />}
 
           <Card className="p-4">
             <h2>Activity</h2>
@@ -941,74 +790,10 @@ export default function ReviewPage() {
                 <Button type="submit" disabled={!!busy}>Comment</Button>
               </form>
             )}
-            <details className="mt-3 text-sm"><summary className="cursor-pointer select-none text-muted hover:text-ink">Version history ({versions.length})</summary>
-              <ol className="mt-2 space-y-2">{versions.map((v, i) => {
-                const prev = versions[i + 1];
-                const diff = prev ? wordDiff(prev.text, v.text) : null;
-                const wc = (t: "add" | "del") => (diff ?? []).filter((p) => p.t === t).reduce((n, p) => n + (p.s.trim() ? p.s.trim().split(/\s+/).length : 0), 0);
-                const raised = findings.filter((f) => f.draft_version === v.version);
-                const fixedHere = events.filter((e) => e.action === "fix_accepted" && Number(e.detail.version) === v.version).length;
-                return (
-                  <li key={v.version} className="rounded-md border border-line p-2">
-                    <div className="text-xs text-muted">v{v.version} · {v.note} · {fmtDate(v.at)}</div>
-                    <div className="mt-0.5 text-xs text-muted">
-                      {diff ? (wc("add") || wc("del") ? `${wc("add")} word${wc("add") === 1 ? "" : "s"} added, ${wc("del")} removed` : "Text unchanged (images, documents or a re-check)") : `First version, ${v.text.trim().split(/\s+/).length} words`}
-                      {raised.length ? ` · ${raised.length} finding${raised.length === 1 ? "" : "s"} first raised on it` : ""}
-                      {fixedHere ? ` · made by accepting ${fixedHere} fix${fixedHere === 1 ? "" : "es"}` : ""}
-                    </div>
-                    <div className="mt-1 whitespace-pre-wrap leading-relaxed">{diff ? diff.map((p, k) => p.t === "same" ? <span key={k}>{p.s}</span> : p.t === "add" ? <ins key={k} className="bg-brand-soft no-underline">{p.s}</ins> : <del key={k} className="text-crit/80">{p.s}</del>) : v.text}</div>
-                  </li>
-                );
-              })}</ol>
-            </details>
+            <VersionHistory versions={versions} findings={findings} events={events} />
           </Card>
 
-          {(() => {
-            // What ran on this draft, and what was skipped and why: a skipped AI stage makes this a partial review.
-            const ai = draft.mode === "ai";
-            const why = (e?: string) => (e ? e.replace(/^The AI service did not answer \(?/, "").split(/[|(]/)[0].trim().slice(0, 90) || "the AI service did not answer" : "the AI service did not answer");
-            const imgs = st.images ?? 0, docs = st.assets ?? 0;
-            const rows: [string, boolean | null, string][] = [
-              ["Code checks", true, "terms, contacts, students, disclaimers, every figure against the Facts Register"],
-              ["AI checks", draft.intent.confidential ? null : ai, draft.intent.confidential ? "skipped: confidential drafts are never sent to AI" : ai ? `${st.aiCalls ?? 0} calls on the caption${docs || imgs ? ", the documents and the text in each creative" : ""}` : `skipped: ${why(st.aiError)}. Re-check above to try again`],
-              ["Images", imgs ? true : null, imgs ? `${imgs} read in the browser: text (OCR), colours, contrast, logo, alt text` : "none attached"],
-              ["AI vision", !imgs || draft.intent.confidential ? null : (st.visionRead ?? 0) > 0 && !st.visionError, !imgs ? "no images" : draft.intent.confidential ? "skipped: confidential" : st.visionError ? `skipped: ${why(st.visionError)}` : `${st.visionRead ?? imgs} creative${(st.visionRead ?? imgs) === 1 ? "" : "s"} read for stylised text and people shown`],
-              ["Campaign documents", docs ? true : null, docs ? `${docs} document${docs > 1 ? "s" : ""}, every check` : "none attached"],
-              ["Across the campaign", docs || imgs ? true : null, docs || imgs ? "prices, figures, dates and promo codes compared" : "nothing to compare"],
-              ["Verifier", true, "every finding's quote, rule and fact confirmed"],
-            ];
-            const partial = rows.some(([, ok]) => ok === false);
-            return (
-              <details className="rounded-md border border-line bg-white p-4 text-sm">
-                <summary className="cursor-pointer select-none">
-                  <span className="font-serif text-[17px] text-ink">How this review was produced</span>
-                  {partial && <span className="ml-2 align-middle"><Badge tone="major">Partial review</Badge></span>}
-                  <span className="mt-0.5 block text-xs text-muted">{findings.length} finding{findings.length === 1 ? "" : "s"} raised against Brand Kit v{draft.kit_version}{st.ms !== undefined ? (st.ms < 100 ? " in under 0.1s" : ` in ${(st.ms / 1000).toFixed(1)}s`) : ""}. What was checked and what was skipped.</span>
-                </summary>
-                <ul className="mt-3 grid gap-x-6 gap-y-1 text-muted sm:grid-cols-2">
-                  <li><b className="text-ink">{st.codeFindings ?? 0}</b> finding{st.codeFindings === 1 ? "" : "s"} from code checks</li>
-                  <li><b className="text-ink">{st.aiFindings ?? 0}</b> finding{st.aiFindings === 1 ? "" : "s"} from AI checks{draft.intent.confidential ? " (off: confidential draft)" : draft.mode !== "ai" ? " (AI off)" : ` (${st.aiCalls} calls${st.aiCached ? `, ${st.aiCached} answered from cache` : ""})`}</li>
-                  {!!(st.images || st.assets) && <li><b className="text-ink">{st.visualFindings ?? 0}</b> finding{st.visualFindings === 1 ? "" : "s"} from {[st.images ? `${st.images} image${st.images > 1 ? "s" : ""}` : "", st.assets ? `${st.assets} document${st.assets > 1 ? "s" : ""}` : ""].filter(Boolean).join(" and ")} and the checks across them</li>}
-                  <li><b className="text-ink">{st.droppedByVerifier?.length ?? 0}</b> dropped by the verifier (no source, no flag)</li>
-                  <li><b className="text-ink">{st.fixesWithdrawn ?? 0}</b> fixes withdrawn after re-testing</li>
-                  <li><b className="text-ink">{st.redactions ?? 0}</b> personal details removed before any AI call</li>
-                </ul>
-                <div className="mt-3 border-t border-line pt-2">
-                  <h3 className="text-sm font-medium text-ink">What was checked</h3>
-                  <ul className="mt-1 space-y-0.5 text-muted">
-                    {rows.map(([name, ok, detail]) => (
-                      <li key={name}><span aria-hidden className={ok ? "text-brand" : ok === false ? "text-crit" : ""}>{ok ? "✓" : ok === false ? "✗" : "–"}</span> <b className="text-ink">{name}</b> <span className="sr-only">{ok ? "ran" : ok === false ? "skipped" : "not applicable"}</span>· {detail}</li>
-                    ))}
-                  </ul>
-                </div>
-                {!!st.droppedByVerifier?.length && (
-                  <div className="mt-2 text-muted"><h3 className="text-sm font-medium text-ink">What the verifier dropped</h3>
-                    <ul className="mt-1 list-disc pl-5">{st.droppedByVerifier.map((d, i) => <li key={i}>{d.rule_id}: "{d.quote}" ({d.reason})</li>)}</ul>
-                  </div>
-                )}
-              </details>
-            );
-          })()}
+          <ReviewProvenance draft={draft} stats={st} findingCount={findings.length} />
         </div>
       </div>
 
@@ -1020,7 +805,11 @@ export default function ReviewPage() {
         {undo && (
           <div key={undo.key} className="pointer-events-auto flex w-full max-w-sm flex-wrap items-center gap-2 rounded-md border border-ink/20 bg-white px-3 py-2 text-sm shadow-lg"
             onMouseEnter={() => setUndoHeld(true)} onMouseLeave={() => setUndoHeld(false)} onFocus={() => setUndoHeld(true)} onBlur={() => setUndoHeld(false)}>
-            <span className="min-w-0 flex-1">{undo.text}</span>
+            <span className="min-w-0 flex-1">{undo.text}
+              {undo.before && undo.after !== undefined && (
+                <span className="fix-swap mt-1 block text-xs"><del className="text-crit/80">{undo.before}</del> <span aria-hidden>→</span> <ins className="bg-brand-soft no-underline">{undo.after || "(removed)"}</ins></span>
+              )}
+            </span>
             <Button variant="primary" disabled={!!busy} onClick={undoFix}>{busy === "Undoing…" ? busy : undo.many ? "Undo fixes" : "Undo fix"}</Button>
             <Button variant="ghost" aria-label="Close the undo notice" onClick={() => { setUndo(null); setUndoHeld(false); }}>×</Button>
           </div>
@@ -1029,17 +818,7 @@ export default function ReviewPage() {
 
       {ruleFor && <MakeRule text={ruleFor.text} sentence={ruleFor.sentence} onDone={closeRule} />}
 
-      <dialog ref={helpRef} aria-labelledby="kbd-title" className="m-auto w-[min(26rem,calc(100vw-2rem))] rounded-md border border-line bg-white p-4 text-sm text-ink backdrop:bg-ink/30">
-        <h2 id="kbd-title">Keyboard shortcuts</h2>
-        <p className="mt-1 text-xs text-muted">On the findings list. Ignored while you type in a box, or with Ctrl, Alt or Cmd held.</p>
-        <dl className="mt-3 grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5">
-          {SHORTCUTS.flatMap(([k, what]) => [
-            <dt key={`${k}-k`}><kbd className="rounded border border-line bg-mist px-1.5 py-0.5 font-mono text-xs">{k}</kbd></dt>,
-            <dd key={`${k}-d`}>{what}</dd>,
-          ])}
-        </dl>
-        <form method="dialog" className="mt-4 flex justify-end"><Button type="submit">Close</Button></form>
-      </dialog>
+      <ShortcutsDialog ref={helpRef} />
     </>
   );
 }

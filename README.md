@@ -2,20 +2,11 @@
 
 [![CI](https://github.com/mahak867/Guide-wise/actions/workflows/ci.yml/badge.svg)](https://github.com/mahak867/Guide-wise/actions/workflows/ci.yml)
 
-**Five things to check, a minute each** ([details for judges](docs/START_HERE.md)):
-
-1. **Accuracy, re-run live on two brands.** Open [Results](https://guidewise-kohl.vercel.app/results): the code-check evaluation runs again in front of you, on PrepPath and on a second, fictional health insurer (brand selector at the top).
-2. **A live probe of the deployed site.** [Live site check](https://github.com/mahak867/Guide-wise/actions/workflows/live.yml) runs every morning on GitHub Actions against the deployed site: 290 checks of bad input, wrong roles, other workspaces, races, accounts, direct database access with the public key, and the three improvements end to end with a real MCP client (290 of 290 passed on 21 Nov).
-3. **An MCP server and a REST API with the same findings as the app.** [API page](https://guidewise-kohl.vercel.app/developers): Create key, then Call check_draft, over REST or MCP; each call is in the audit trail.
-4. **Change impact.** [Facts and assets](https://guidewise-kohl.vercel.app/facts): act as Meera, Edit F-3, change the figure, Save. Every draft that used F-3 is re-checked, and the approved post that cites it goes back for re-approval.
-5. **The database is closed to the public key.** Only the server can read or write the tables; with the public key every read and write is refused (migration 011, checked by the probe's "public key" checks, threat T17 in [THREAT_MODEL.md](docs/THREAT_MODEL.md)).
-
-
 **Brand rules that run.** Guidewise checks marketing copy and creatives against a team's approved brand rules and dated facts before they are published. Every finding quotes the exact words and the rule it breaks. Every suggested fix is re-tested before it is offered. Risky content goes to the right reviewer, and a person approves the final version.
 
 **Live: https://guidewise-kohl.vercel.app** · opens with no sign-in (a private demo workspace per visitor; optional sign-in for an organisation) · [2-minute walkthrough](https://guidewise-kohl.vercel.app/demo.webm) (recorded on 21 Nov 2026 from the live site)
 
-Team **Guide Wise** (Mahak Fahad, Roshini R · Chennai Institute of Technology) · CodeNova India 2026 finalist · Final product PDF: [`docs/round3/Guidewise_Round3.pdf`](docs/round3/Guidewise_Round3.pdf)
+**Winner, CodeNova India 2026.** Team **Guide Wise**: Mahak Fahad (backend and AI) and Roshini R (frontend and design), Chennai Institute of Technology · [who built what](docs/CONTRIBUTIONS.md) · Final product PDF: [`docs/round3/Guidewise_Round3.pdf`](docs/round3/Guidewise_Round3.pdf)
 
 > **Going from demo to a real marketing team?** Read [**docs/PRODUCTION.md**](docs/PRODUCTION.md): what stays the same, what changes (sign-in, organisations, row-level security, a paid AI key), what it costs, and where it fits a team's day.
 
@@ -35,6 +26,16 @@ Team **Guide Wise** (Mahak Fahad, Roshini R · Chennai Institute of Technology) 
 | Watch it run | "Watch it run (2 min)" on the home page: the app plays the whole journey by itself in your own private workspace (review, fix and undo, two sign-offs, the receipt, a campaign, a fact change, the Results page), with a caption per step and Pause, Next and Stop. |
 
 **What is measured.** Accuracy on 40 held-out drafts for each of two fictional brands, image and privacy evaluations, the AI helpers, a load test, and live test suites on every release (below). **What is not:** accuracy on real marketers' drafts (our test set is our own), use by real users (two outside students so far, see [known issue 13](docs/KNOWN_ISSUES.md)), and the AI helpers after their fixes.
+
+## For judges: five things to check, a minute each
+
+Full guide: [docs/START_HERE.md](docs/START_HERE.md).
+
+1. **Accuracy, re-run live on two brands.** Open [Results](https://guidewise-kohl.vercel.app/results): the code-check evaluation runs again in front of you, on PrepPath and on a second, fictional health insurer (brand selector at the top).
+2. **A live probe of the deployed site.** [Live site check](https://github.com/mahak867/Guide-wise/actions/workflows/live.yml) runs every morning on GitHub Actions against the deployed site: 290 checks of bad input, wrong roles, other workspaces, races, accounts, direct database access with the public key, and the three improvements end to end with a real MCP client (290 of 290 passed on 21 Nov).
+3. **An MCP server and a REST API with the same findings as the app.** [API page](https://guidewise-kohl.vercel.app/developers): Create key, then Call check_draft, over REST or MCP; each call is in the audit trail.
+4. **Change impact.** [Facts and assets](https://guidewise-kohl.vercel.app/facts): act as Meera, Edit F-3, change the figure, Save. Every draft that used F-3 is re-checked, and the approved post that cites it goes back for re-approval.
+5. **The database is closed to the public key.** Only the server can read or write the tables; with the public key every read and write is refused (migration 011, checked by the probe's "public key" checks, threat T17 in [THREAT_MODEL.md](docs/THREAT_MODEL.md)).
 
 ## Screenshots
 
