@@ -123,3 +123,43 @@ mark.hl-active { background: #efe6c9; }
 
 table thead th { font-weight: 500; }
 code { font-family: var(--font-geist-mono), monospace; font-size: 0.92em; }
+
+/* Review motion: short, transform and opacity only, and off for anyone who asks for less movement. */
+mark.hl { position: relative; }
+mark.hl-active::after {
+  content: "";
+  position: absolute;
+  inset: -2px -3px;
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px var(--color-ink);
+  opacity: 0;
+  pointer-events: none;
+  animation: hl-ring 700ms var(--ease-out) 1;
+}
+@keyframes hl-ring { 0% { opacity: 0; } 30% { opacity: 0.45; } 100% { opacity: 0; } }
+
+.fix-swap { animation: rise-in 240ms var(--ease-out) both; }
+@keyframes rise-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+.stamp {
+  display: inline-block;
+  border: 1.5px solid var(--color-brand);
+  border-radius: 4px;
+  padding: 0 6px;
+  color: var(--color-brand);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transform: rotate(-4deg);
+  animation: stamp-in 320ms var(--ease-out) both;
+}
+@keyframes stamp-in {
+  from { opacity: 0; transform: rotate(-4deg) scale(1.35); }
+  to { opacity: 1; transform: rotate(-4deg) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  mark.hl-active::after, .fix-swap, .stamp { animation: none; }
+  mark.hl-active::after { opacity: 0; }
+}
